@@ -16,8 +16,11 @@ jobs:
         run: |
           mkdir -p out; echo ${{ matrix.v }} > /tmp/variant; (cd web && python3 serve.py >/dev/null 2>&1 &); sleep 2
           brew install xcodegen >/dev/null 2>&1; (cd tap && xcodegen -q)
-          xcrun simctl openurl $U 'http://127.0.0.1:8000/${{ matrix.v }}.html?first'; sleep 8; xcrun simctl io $U screenshot out/before-tap.png
-          (cd tap && xcodebuild test -project Tap.xcodeproj -scheme Tap -destination "id=$U" 2>&1 | grep -E "error:|passed|failed" | tail -15) | tee out/tap.txt
+          (cd tap && xcodebuild build-for-testing -project Tap.xcodeproj -scheme Tap -destination "id=$U" -derivedDataPath dd 2>&1 | grep -E "error:|SUCCEEDED|FAILED")
+          for q in quiet:testFour speak:testFour touch:testFour again:testAgain; do
+            xcrun simctl openurl $U "http://127.0.0.1:8000/${{ matrix.v }}.html?${q%%:*}"; sleep 8
+            (cd tap && xcodebuild test-without-building -project Tap.xcodeproj -scheme Tap -destination "id=$U" -derivedDataPath dd -only-testing:Test/T/${q##*:} 2>&1 | grep -E "error:|Test Case.*(passed|failed)") | tee -a out/tap.txt
+          done
           xcrun simctl io $U screenshot out/after-tap.png; cat out/safari.txt
       - uses: actions/upload-artifact@v4
         if: always()

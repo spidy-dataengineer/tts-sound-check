@@ -1,42 +1,65 @@
 on: { push: { branches: [main] } }
+permissions: { contents: read }
+env: { KEY: '${{ secrets.KEY }}' }
 jobs:
-  iphone:
-    strategy: { fail-fast: false, matrix: { v: [old, new] } }
-    runs-on: macos-15
-    timeout-minutes: 30
+  list:
+    runs-on: ubuntu-latest
+    outputs: { n: '${{ steps.s.outputs.n }}' }
     steps:
       - uses: actions/checkout@v4
-      - name: Start the iPhone simulator
-        run: |
-          U=$(xcrun simctl list devices available | grep -E 'iPhone 1[67] \(' | tail -1 | grep -oE '[0-9A-F-]{36}'); echo "U=$U" >> $GITHUB_ENV
-          xcrun simctl boot $U; xcrun simctl bootstatus $U; xcrun simctl list devices booted
-      - name: Speak in the simulator's Safari, without and with a tap
-        if: always()
-        timeout-minutes: 15
-        run: |
-          mkdir -p out; echo ${{ matrix.v }} > /tmp/variant; (cd web && python3 serve.py >/dev/null 2>&1 &); sleep 2
-          brew install xcodegen >/dev/null 2>&1; (cd tap && xcodegen -q)
-          (cd tap && xcodebuild build-for-testing -project Tap.xcodeproj -scheme Tap -destination "id=$U" -derivedDataPath dd 2>&1 | grep -E "error:|SUCCEEDED|FAILED")
-          for q in quiet:testFour speak:testFour touch:testFour again:testAgain; do
-            xcrun simctl openurl $U "http://127.0.0.1:8000/${{ matrix.v }}.html?${q%%:*}"; sleep 8
-            (cd tap && xcodebuild test-without-building -project Tap.xcodeproj -scheme Tap -destination "id=$U" -derivedDataPath dd -only-testing:Test/T/${q##*:} 2>&1 | grep -E "error:|Test Case.*(passed|failed)") | tee -a out/tap.txt
-          done
-          xcrun simctl io $U screenshot out/after-tap.png; cat out/safari.txt
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with: { name: 'iphone-${{ matrix.v }}', path: out/, retention-days: 1 }
-  android:
-    if: "!contains(github.event.head_commit.message, 'iphone only')"
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
+      - id: s
+        run: echo "n=$(ls parts | sed 's/\.enc$//' | jq -Rnc '[inputs]')" >> $GITHUB_OUTPUT
+  iphone:
+    needs: list
+    strategy: { fail-fast: false, matrix: { n: '${{ fromJSON(needs.list.outputs.n) }}' } }
+    runs-on: macos-15
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       - run: |
+          openssl enc -d -aes-256-cbc -pbkdf2 -pass env:KEY -in parts/${{ matrix.n }}.enc -out /tmp/s.txt
+          U=$(xcrun simctl list devices available | grep -E 'iPhone 1[67] \(' | tail -1 | grep -oE '[0-9A-F-]{36}')
+          xcrun simctl boot $U; xcrun simctl bootstatus $U >/dev/null; mkdir -p /tmp/a
+          xcrun -sdk iphonesimulator swiftc -target arm64-apple-ios17.0-simulator ios/speak.swift -o /tmp/speak
+          date; xcrun simctl spawn $U /tmp/speak /tmp/s.txt /tmp/a > /tmp/log.txt || true; date
+          grep -c done /tmp/log.txt; grep -E "TIMEOUT|NO VOICE" /tmp/log.txt | head || true
+          mkdir /tmp/w; for f in /tmp/a/*.caf; do afconvert -f WAVE -d LEI16@16000 -c 1 $f /tmp/w/$(basename $f .caf).wav || true; done
+          cp /tmp/log.txt /tmp/w/log.txt; tar -cf - -C /tmp/w . | openssl enc -aes-256-cbc -pbkdf2 -pass env:KEY -out a.enc
+      - uses: actions/upload-artifact@v4
+        with: { name: 'sound-iphone-${{ matrix.n }}', path: a.enc, retention-days: 1, compression-level: 0 }
+  android:
+    needs: list
+    strategy: { fail-fast: false, matrix: { n: '${{ fromJSON(needs.list.outputs.n) }}' } }
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          openssl enc -d -aes-256-cbc -pbkdf2 -pass env:KEY -in parts/${{ matrix.n }}.enc -out android/assets/sentences.txt
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules; sudo udevadm trigger --name-match=kvm
-          bash android/build.sh
+          sudo udevadm control --reload-rules; sudo udevadm trigger --name-match=kvm; bash android/build.sh
       - uses: reactivecircus/android-emulator-runner@v2
         with: { api-level: 34, target: google_apis, arch: x86_64, profile: pixel_6, script: bash android/run.sh }
+      - run: |
+          grep -c "said.*done" out/log.txt; grep "said" out/log.txt | grep -v " done " | head || true
+          cp out/log.txt out/files/; tar -cf - -C out/files . | openssl enc -aes-256-cbc -pbkdf2 -pass env:KEY -out a.enc
       - uses: actions/upload-artifact@v4
-        if: always()
-        with: { name: android, path: out/, retention-days: 1 }
+        with: { name: 'sound-android-${{ matrix.n }}', path: a.enc, retention-days: 1, compression-level: 0 }
+  hear:
+    needs: [list, iphone, android]
+    if: '!cancelled()'
+    strategy: { fail-fast: false, matrix: { d: [iphone, android], n: '${{ fromJSON(needs.list.outputs.n) }}' } }
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: 'sound-${{ matrix.d }}-${{ matrix.n }}' }
+      - run: |
+          openssl enc -d -aes-256-cbc -pbkdf2 -pass env:KEY -in parts/${{ matrix.n }}.enc -out /tmp/s.txt
+          mkdir /tmp/w; openssl enc -d -aes-256-cbc -pbkdf2 -pass env:KEY -in a.enc | tar -xf - -C /tmp/w
+          which ffmpeg >/dev/null || (sudo apt-get update -q && sudo apt-get install -yq ffmpeg) >/dev/null; pip install -q faster-whisper
+          python hear.py /tmp/w /tmp/s.txt /tmp/r.txt
+          tar -cf - -C /tmp r.txt -C /tmp/w log.txt | openssl enc -aes-256-cbc -pbkdf2 -pass env:KEY -out r.enc
+      - uses: actions/upload-artifact@v4
+        with: { name: 'result-${{ matrix.d }}-${{ matrix.n }}', path: r.enc, retention-days: 7 }

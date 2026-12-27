@@ -1,7 +1,0 @@
-name: Tap
-options: { bundleIdPrefix: qa.tts }
-settings: { base: { GENERATE_INFOPLIST_FILE: YES, CODE_SIGNING_ALLOWED: NO, SWIFT_VERSION: 5 } }
-targets:
-  App: { type: application, platform: iOS, deploymentTarget: "18.0", sources: [App] }
-  Test: { type: bundle.ui-testing, platform: iOS, deploymentTarget: "18.0", sources: [Test], dependencies: [{ target: App }] }
-schemes: { Tap: { build: { targets: { App: all, Test: all } }, test: { targets: [Test] } } }

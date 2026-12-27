@@ -1,0 +1,5 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="qa.tts" android:versionCode="1">
+<uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34"/>
+<queries><intent><action android:name="android.intent.action.TTS_SERVICE"/></intent></queries>
+<application android:label="tts"/>
+<instrumentation android:name="qa.tts.Run" android:targetPackage="qa.tts"/></manifest>

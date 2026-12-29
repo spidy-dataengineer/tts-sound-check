@@ -14,7 +14,7 @@ jobs:
           echo "pairs=$(jq -Rnc '[inputs|{n:., g:(tonumber%5)}]' /tmp/n)" >> $GITHUB_OUTPUT
   iphone: # few jobs: GitHub cancels a Mac job that gets no machine within 15 minutes
     needs: list
-    strategy: { fail-fast: false, matrix: { g: [0, 1, 2, 3, 4] } }
+    strategy: { fail-fast: false, matrix: { g: [0] } }
     runs-on: macos-15
     timeout-minutes: 120
     steps:
